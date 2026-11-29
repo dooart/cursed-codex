@@ -9,13 +9,14 @@ from pocket_tts import TTSModel
 from llm import generate, normalize
 from tcp_listener import TcpListener
 from event_filter import EventFilter
+from priority_buffer import PriorityBuffer
 
 print("Loading model...")
 tts_model = TTSModel.load_model()
 voice_state = tts_model.get_state_for_audio_prompt("./voice.safetensors")
 print("Model loaded!")
 
-busy = threading.Lock()
+priority_buffer = PriorityBuffer()
 
 OUTPUT_FILE = "/tmp/tts_server_output.wav"
 MAX_TEXT_LEN = 200
@@ -42,31 +43,33 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def handle_event(text):
-    """Shared pipeline: LLM generate -> TTS -> play. Drops event if busy."""
+    """Shared pipeline: LLM generate -> TTS -> play. Buffers HIGH-priority outcomes."""
     if len(text) > MAX_TEXT_LEN:
         text = text[:MAX_TEXT_LEN] + "..."
-    if not busy.acquire(blocking=False):
-        print(f"Busy, skipping: {text}")
+    initial = priority_buffer.acquire_or_buffer(text)
+    if initial is None:
+        print(f"Busy, buffered/skipped: {text}")
         return
 
-    def generate_and_play():
-        try:
-            print(f"Event: {text}")
-            quip = generate(text)
-            speech = normalize(quip)
-            print(f"  LLM: {quip}")
-            print(f"  TTS: {speech}")
+    def generate_and_play(current_text):
+        while current_text is not None:
+            try:
+                print(f"Event: {current_text}")
+                quip = generate(current_text)
+                speech = normalize(quip)
+                print(f"  LLM: {quip}")
+                print(f"  TTS: {speech}")
 
-            audio = tts_model.generate_audio(voice_state, speech)
-            scipy.io.wavfile.write(
-                OUTPUT_FILE, tts_model.sample_rate, audio.numpy()
-            )
-            subprocess.run(["afplay", OUTPUT_FILE])
-            print("Done playing")
-        finally:
-            busy.release()
+                audio = tts_model.generate_audio(voice_state, speech)
+                scipy.io.wavfile.write(
+                    OUTPUT_FILE, tts_model.sample_rate, audio.numpy()
+                )
+                subprocess.run(["afplay", OUTPUT_FILE])
+                print("Done playing")
+            finally:
+                current_text = priority_buffer.release_and_pop()
 
-    threading.Thread(target=generate_and_play, daemon=True).start()
+    threading.Thread(target=generate_and_play, args=(initial,), daemon=True).start()
 
 
 def on_tcp_event(raw_event):
