@@ -78,7 +78,11 @@ def summarize(event):
         cmd = str(event.get("command") or event.get("call_id") or "")[:80]
         return f"Running: {cmd}"
     if t == "exec_command_end":
-        code = event.get("exit_code") or event.get("exitCode") or "?"
+        code = event.get("exit_code")
+        if code is None:
+            code = event.get("exitCode")
+        if code is None:
+            code = "?"
         return f"Command finished (exit {code})"
     if t == "patch_apply_begin":
         return "Applying patch"
